@@ -1483,7 +1483,12 @@ void Editor::populate_property_editor(const Edge& edge)
 void Editor::populate_property_editor(const Vertex& vertex, const int index)
 {
   property_editor->blockSignals(true);  // otherwise we get tons of callbacks
-  property_editor->setRowCount(6 + vertex.params.size());
+  // +1 fixed row for the always-visible corner_radius; if that param is set it
+  // is shown in its dedicated row instead of the generic params loop below.
+  const bool has_corner_radius =
+    vertex.params.find("corner_radius") != vertex.params.end();
+  property_editor->setRowCount(
+    7 + vertex.params.size() - (has_corner_radius ? 1 : 0));
 
   property_editor_set_row(0, "index", index);
   if (!building.coordinate_system.is_global())
@@ -1535,9 +1540,22 @@ void Editor::populate_property_editor(const Vertex& vertex, const int index)
     QString::fromStdString(vertex.name),
     true);
 
-  int row = 6;
+  // corner_radius: first-class corner-rounding property, always editable here.
+  // Shown as 0 when unset; editing creates/removes the param (see
+  // property_editor_cell_changed) so the yaml stays clean for plain vertices.
+  double corner_radius = 0.0;
+  {
+    auto it = vertex.params.find("corner_radius");
+    if (it != vertex.params.end() && it->second.type == Param::DOUBLE)
+      corner_radius = it->second.value_double;
+  }
+  property_editor_set_row(6, "corner_radius (m)", corner_radius, 3, true);
+
+  int row = 7;
   for (const auto& param : vertex.params)
   {
+    if (param.first == "corner_radius")
+      continue;  // already shown in its dedicated row above
     property_editor_set_row(
       row,
       QString::fromStdString(param.first),
@@ -1673,6 +1691,16 @@ void Editor::property_editor_cell_changed(int row, int column)
       v.x = stof(value);
     else if (name == "y (pixels)")
       v.y = stof(value);
+    else if (name == "corner_radius (m)")
+    {
+      double cr = 0.0;
+      try { cr = stod(value); }
+      catch (...) { cr = 0.0; }
+      if (cr > 0.0)
+        v.params["corner_radius"] = Param(cr);  // create or overwrite
+      else
+        v.params.erase("corner_radius");  // keep 0 / blank out of the yaml
+    }
     else
       v.set_param(name, value);
     create_scene();

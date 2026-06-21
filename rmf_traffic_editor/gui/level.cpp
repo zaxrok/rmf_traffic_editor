@@ -21,6 +21,7 @@
 #include <iostream>
 
 #include "ceres/ceres.h"
+#include <QGraphicsEllipseItem>
 #include <QGraphicsOpacityEffect>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsScene>
@@ -759,6 +760,24 @@ void Level::draw_lane(
   const double norm_x = dx / len;
   const double norm_y = dy / len;
 
+  // corner rounding: pull each endpoint inward by its corner_radius so the
+  // straight part stops at the curve's tangent point (the arc itself is drawn
+  // by draw_corner_curves). Clamp so the two trims never exceed the segment.
+  double trim_start = vertex_corner_radius_m(edge.start_idx) /
+    drawing_meters_per_pixel;
+  double trim_end = vertex_corner_radius_m(edge.end_idx) /
+    drawing_meters_per_pixel;
+  if (trim_start + trim_end > len)
+  {
+    const double s = len / (trim_start + trim_end);
+    trim_start *= s;
+    trim_end *= s;
+  }
+  const double sx = v_start.x + norm_x * trim_start;
+  const double sy = v_start.y + norm_y * trim_start;
+  const double ex = v_end.x - norm_x * trim_end;
+  const double ey = v_end.y - norm_y * trim_end;
+
   // only draw arrows if it's a unidirectional lane. We used to draw
   // arrows in both directions for bidirectional, but it was messy.
   if (!edge.is_bidirectional())
@@ -772,7 +791,7 @@ void Level::draw_lane(
     const double arrow_l = lane_pen_width / 2.5;  // length of arrowheads
     const double arrow_spacing = lane_pen_width * 4.0;
 
-    for (double d = 0.0; d < len; d += arrow_spacing)
+    for (double d = trim_start; d < len - trim_end; d += arrow_spacing)
     {
       // first calculate the center vertex of this arrowhead
       const double cx = v_start.x + d * norm_x;
@@ -813,8 +832,8 @@ void Level::draw_lane(
   color.setAlphaF(0.5);
 
   QGraphicsLineItem* lane_item = scene->addLine(
-    v_start.x, v_start.y,
-    v_end.x, v_end.y,
+    sx, sy,
+    ex, ey,
     QPen(QBrush(color), lane_pen_width, Qt::SolidLine, Qt::RoundCap));
   lane_item->setZValue(edge.get_graph_idx() + 1.0);
 
@@ -882,6 +901,129 @@ void Level::draw_lane(
       QGraphicsPathItem* pi = scene->addPath(pp, orientation_pen);
       pi->setZValue(edge.get_graph_idx() + 1.1);
     }
+  }
+}
+
+double Level::vertex_corner_radius_m(int vertex_idx) const
+{
+  if (vertex_idx < 0 || vertex_idx >= static_cast<int>(vertices.size()))
+    return 0.0;
+  const auto& params = vertices[vertex_idx].params;
+  const auto it = params.find("corner_radius");
+  if (it == params.end() || it->second.type != Param::DOUBLE)
+    return 0.0;
+  if (it->second.value_double <= 0.0)
+    return 0.0;
+
+  // a corner only makes sense where exactly two lanes meet
+  int n_lanes = 0;
+  for (const auto& e : edges)
+  {
+    if (e.type != Edge::LANE && e.type != Edge::HUMAN_LANE)
+      continue;
+    if (e.start_idx == vertex_idx || e.end_idx == vertex_idx)
+      n_lanes++;
+  }
+  if (n_lanes != 2)
+    return 0.0;
+
+  return it->second.value_double;
+}
+
+void Level::draw_corner_curves(
+  QGraphicsScene* scene,
+  const vector<Graph>& graphs) const
+{
+  for (size_t vi = 0; vi < vertices.size(); vi++)
+  {
+    const double r_m = vertex_corner_radius_m(static_cast<int>(vi));
+    if (r_m <= 0.0)
+      continue;
+
+    // collect the two incident lanes
+    int lane_idx[2] = {-1, -1};
+    int n = 0;
+    for (size_t ei = 0; ei < edges.size() && n < 2; ei++)
+    {
+      const Edge& e = edges[ei];
+      if (e.type != Edge::LANE && e.type != Edge::HUMAN_LANE)
+        continue;
+      if (e.start_idx == static_cast<int>(vi) ||
+        e.end_idx == static_cast<int>(vi))
+        lane_idx[n++] = static_cast<int>(ei);
+    }
+    if (n != 2)
+      continue;
+
+    const Vertex& V = vertices[vi];
+    const Edge& e0 = edges[lane_idx[0]];
+    const Edge& e1 = edges[lane_idx[1]];
+    const Vertex& A = vertices[
+      e0.start_idx == static_cast<int>(vi) ? e0.end_idx : e0.start_idx];
+    const Vertex& B = vertices[
+      e1.start_idx == static_cast<int>(vi) ? e1.end_idx : e1.start_idx];
+
+    double ax = A.x - V.x, ay = A.y - V.y;
+    double bx = B.x - V.x, by = B.y - V.y;
+    const double la = std::sqrt(ax * ax + ay * ay);
+    const double lb = std::sqrt(bx * bx + by * by);
+    if (la < 1e-6 || lb < 1e-6)
+      continue;
+
+    // tangent distance along each arm, matched to draw_lane's trim/clamp
+    double r_px = r_m / drawing_meters_per_pixel;
+    double ta = r_px, tb = r_px;
+    // each arm is shared with its lane; keep within half its own length so
+    // neighbouring corners on a short segment don't overrun each other
+    ta = std::min(ta, la * 0.5);
+    tb = std::min(tb, lb * 0.5);
+
+    const QPointF P1(V.x + ax / la * ta, V.y + ay / la * ta);
+    const QPointF P2(V.x + bx / lb * tb, V.y + by / lb * tb);
+
+    QPainterPath path;
+    path.moveTo(P1);
+    path.quadTo(QPointF(V.x, V.y), P2);  // quadratic bezier, control at corner
+
+    // match the lane's colour and width for a seamless join
+    const int gidx = e0.get_graph_idx();
+    QColor color(0.3 * 255, 0.3 * 255, 0.3 * 255);
+    switch (gidx)
+    {
+      case 0: color.setRgbF(0.0, 0.5, 0.0); break;
+      case 1: color.setRgbF(0.0, 0.0, 0.5); break;
+      case 2: color.setRgbF(0.0, 0.5, 0.5); break;
+      case 3: color.setRgbF(0.5, 0.5, 0.0); break;
+      case 4: color.setRgbF(0.5, 0.0, 0.5); break;
+      case 5: color.setRgbF(0.8, 0.0, 0.0); break;
+      case 9: color.setRgbF(0.3, 0.3, 0.3); break;
+      default: break;
+    }
+    if (e0.selected || e1.selected)
+      color.setRgbF(0.5, 0.0, 0.0);
+    color.setAlphaF(0.5);
+
+    double lane_width_meters = 1.0;
+    for (const auto& graph : graphs)
+    {
+      if (graph.idx == gidx && graph.default_lane_width > 0)
+      {
+        lane_width_meters = graph.default_lane_width;
+        break;
+      }
+    }
+    const double pen_width = lane_width_meters / drawing_meters_per_pixel;
+
+    QGraphicsPathItem* arc = scene->addPath(
+      path, QPen(QBrush(color), pen_width, Qt::SolidLine, Qt::RoundCap));
+    arc->setZValue(gidx + 1.0);
+
+    // orange ring marking the corner (radius == corner_radius)
+    const QPen ring_pen(
+      QColor::fromRgbF(1.0, 0.5, 0.0, 0.9), pen_width * 0.35);
+    QGraphicsEllipseItem* ring = scene->addEllipse(
+      V.x - r_px, V.y - r_px, r_px * 2.0, r_px * 2.0, ring_pen, Qt::NoBrush);
+    ring->setZValue(gidx + 1.3);
   }
 }
 
@@ -1267,6 +1409,8 @@ void Level::draw(
         break;
     }
   }
+
+  draw_corner_curves(scene, graphs);
 
   QFont vertex_name_font("Helvetica");
   double vertex_name_font_size =

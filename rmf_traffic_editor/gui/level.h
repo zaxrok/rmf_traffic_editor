@@ -213,6 +213,15 @@ private:
   void draw_wall(QGraphicsScene* scene, const Edge& edge) const;
   void draw_meas(QGraphicsScene* scene, const Edge& edge) const;
   void draw_door(QGraphicsScene* scene, const Edge& edge) const;
+
+  // corner rounding (curve) support:
+  // returns the vertex's corner_radius (m) if it is a valid corner
+  // (corner_radius > 0 AND exactly two incident lanes), else 0.
+  double vertex_corner_radius_m(int vertex_idx) const;
+  // draws the rounded-corner bezier arcs and orange radius rings.
+  void draw_corner_curves(
+    QGraphicsScene* scene,
+    const std::vector<Graph>& graphs) const;
   void draw_fiducials(QGraphicsScene* scene) const;
   void draw_polygons(QGraphicsScene* scene) const;
 

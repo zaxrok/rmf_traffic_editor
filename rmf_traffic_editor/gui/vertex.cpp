@@ -41,6 +41,7 @@ const vector<pair<string, Param::Type>> Vertex::allowed_params
   { "human_goal_set_name", Param::Type::STRING },
   { "mutex", Param::Type::STRING },
   { "merge_radius", Param::Type::DOUBLE },
+  { "corner_radius", Param::Type::DOUBLE },
 };
 
 
